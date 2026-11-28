@@ -188,6 +188,7 @@ The outputs below come from the built-in `demo` printer.
 prt maintain nozzle-check     # print the pattern; a gap in a line means clogged nozzles
 prt maintain clean            # head cleaning, refused while ink is low or the waste pad is near full
 prt maintain test-page --yes  # colour test page, no prompt
+prt maintain replace-ink      # which cartridges to swap and the panel steps; sends nothing, then checks the swap
 prt maintain identify         # flash the panel to find the printer
 ```
 
@@ -298,6 +299,7 @@ $ prt styles -f json | jq -c '.[] | {name, command, args, schema}'
 |---|---|
 | `r` | Refresh (auto-refreshes every 10 s) |
 | `n` / `c` / `i` | Nozzle check / head cleaning (both ask first) / identify |
+| `k` | Replace ink: which cartridges to swap and the steps on the printer, then **Check the swap** re-reads the ink (sends nothing) |
 | `p` / `s` / `j` | Print, Scan, Jobs tabs |
 | `1`–`9` | Switch between saved printers |
 | `q` | Quit |

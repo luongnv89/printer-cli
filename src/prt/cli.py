@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -20,7 +21,15 @@ from prt import __version__, cache, guard, render, style
 from prt.config import Config
 from prt.drivers.base import FINAL_JOB_STATES, KIND_BY_EXIT_CODE, Driver, PrinterError, Unreachable
 from prt.drivers.registry import driver_names, make_driver
-from prt.maintenance import head_clean_preflight, nozzle_check_preflight
+from prt.maintenance import (
+    SWAP_CHECK_TIMEOUT,
+    head_clean_preflight,
+    ink_replacement_guide,
+    ink_swap_report,
+    ink_swap_result,
+    nozzle_check_preflight,
+    wait_until_charged,
+)
 from prt.models import Capability, Job, PrintOptions, ScanSettings, Severity, Status, Target, to_dict
 from prt.style import ROLES, Mode, t
 
@@ -95,7 +104,9 @@ app = typer.Typer(
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 printers_app = typer.Typer(help="Manage saved printers.", no_args_is_help=True)
-maintain_app = typer.Typer(help="Maintenance: nozzle check, head cleaning, test page, identify.", no_args_is_help=True)
+maintain_app = typer.Typer(
+    help="Maintenance: nozzle check, head cleaning, test page, ink replacement guide, identify.", no_args_is_help=True
+)
 jobs_app = typer.Typer(help="List, wait for or cancel print jobs.", invoke_without_command=True)
 skills_app = typer.Typer(
     help="List the agent skills that come with prt, or install them for Claude Code and other agents.",
@@ -830,6 +841,104 @@ def identify() -> None:
     STATE.note("ok", f"{d.display_name} should be flashing now")
     if STATE.json:
         STATE.write(json.dumps({"action": "identify", "sent": True}) + "\n")
+
+
+def _make_model(d: Driver | None) -> str | None:
+    """The model from the attributes status() already fetched; None when there are none (cached status)."""
+    from prt.drivers.ipp import IPPDriver
+
+    if isinstance(d, IPPDriver) and d._attrs_cache:
+        return d.parse_info(d._attrs_cache).make_model
+    return None
+
+
+def _recheck_inks(d: Driver, before: Status, swap: list[str], timeout: float) -> dict[str, Any] | None:
+    """Wait for Enter, re-read the ink until the printer stops charging (or ``timeout``), report each cartridge."""
+    sys.stderr.write("Press Enter once you have selected Completed on the printer (Ctrl-C to stop) ")
+    sys.stderr.flush()
+    if not sys.stdin.readline():
+        STATE.note("info", "no answer — not checking the swap", "run `prt ink` once the cartridges are in")
+        return None
+    try:
+        after = wait_until_charged(
+            d.status, timeout, lambda: STATE.note("info", "the printer is busy charging the new ink — waiting")
+        )
+    except PrinterError as exc:
+        STATE.note("warn", f"could not re-read the ink: {exc}", "run `prt ink` in a minute")
+        return None
+    cache.save(d.target.name, after)
+    results = ink_swap_result(before, after)
+    for level, message, detail in ink_swap_report(results, swap, after):
+        STATE.note(level, message, detail)
+    return {"state": after.state, "inks": results}
+
+
+@maintain_app.command("replace-ink")
+def replace_ink(
+    wait: Optional[bool] = typer.Option(
+        None,
+        "--wait/--no-wait",
+        help="After the steps, wait for Enter and re-read the ink to check the swap "
+        "(default: wait at a terminal, not with -f json).",
+    ),
+    wait_timeout: float = typer.Option(
+        SWAP_CHECK_TIMEOUT,
+        "--wait-timeout",
+        min=0,
+        help="How long to wait for the printer to finish charging the ink, in seconds.",
+    ),
+) -> None:
+    """Guide an ink cartridge swap: which cartridges to replace and the steps on the printer. Sends nothing."""
+    d, before = _fetch_status()
+    name = STATE.cfg.resolve(STATE.printer).name
+    guide = ink_replacement_guide(before, _make_model(d))
+    swap = guide.replace + guide.low
+    for w in guide.warnings:
+        STATE.note("warn", w)
+    if before.inks and not swap:
+        STATE.note("info", "no cartridge is low — you can still replace one early")
+    mode = STATE.out
+
+    def text() -> str:
+        inner = max(30, min(mode.width, 100)) - 4
+        g = style.glyphs(mode)
+        rows: list[Text | None] = [style.seg("cartridges to replace", "title")]
+        rows += _ink_rows(Status(state=before.state, inks=swap), mode, inner) if swap else [Text("none is low")]
+        rows += [
+            None,
+            style.seg("steps" if guide.model_specific else "steps (generic: see the printer's manual)", "title"),
+        ]
+        for n, step in enumerate(guide.steps, 1):
+            for k, chunk in enumerate(textwrap.wrap(step, inner - 3)):
+                rows.append(Text(f"{n}. {chunk}" if k == 0 else f"   {chunk}"))
+        return style.box(f"replace ink {g['dot']} {name}", rows, mode, footer="nothing is sent to the printer")
+
+    def plain() -> list[str]:
+        lines = [style.plain_record(i.state, i.name, "" if i.level is None else i.level) for i in swap]
+        return lines + [style.plain_record("step", n, s) for n, s in enumerate(guide.steps, 1)]
+
+    data: dict[str, Any] = {
+        "action": "replace_ink",
+        "printer": name,
+        "sent": False,
+        "stale": before.stale,
+        "replace": [to_dict(i) for i in guide.replace],
+        "low": [to_dict(i) for i in guide.low],
+        "model_specific": guide.model_specific,
+        "steps": guide.steps,
+        "warnings": guide.warnings,
+    }
+    do_wait = wait if wait is not None else (sys.stdin.isatty() and not STATE.json)
+    if do_wait and (before.stale or d is None):
+        STATE.note("warn", "the printer is not answering — the swap can't be checked", "run `prt ink` once it is back")
+        do_wait = False
+    if not STATE.json:
+        STATE.emit(data, text, plain)
+    if do_wait and d is not None:
+        data["after"] = _recheck_inks(d, before, [i.name for i in swap], wait_timeout)
+    if STATE.json:
+        STATE.emit(data, text, plain)
+    _finish_stale()
 
 
 def _require_keepalive_ready(d: Driver) -> None:

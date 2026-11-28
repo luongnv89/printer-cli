@@ -109,6 +109,34 @@ async def test_narrow_terminal_stacks_panels():
     async with app.run_test(size=(80, 40)) as pilot:
         await settle(pilot, app)
         assert app.query_one("#dash").has_class("narrow")
+        await pilot.press("m")
+        await pilot.pause()
+        for button in app.query_one("#maintain-actions").query(Button):  # all five on screen, none cut off
+            assert button.region.right <= 80 and button.region.width > 0, button.id
+
+
+async def test_replace_ink_dialog_fits_an_80x24_screen():
+    """The long replace-ink guide scrolls inside the modal instead of overflowing a 24-row screen."""
+    app = PrtApp(DEMO)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(pilot, app)
+        await pilot.press("k")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        screen_h = app.screen.size.height
+        dialog = app.screen.query_one("#dialog")
+        assert dialog.region.y >= 0 and dialog.region.bottom <= screen_h
+        scroll = app.screen.query_one("#details-scroll")
+        assert scroll.is_scrollable and scroll.max_scroll_y > 0  # the guide is longer than the box
+        for selector in ("#question", "#details", "#cancel", "#confirm"):
+            widget = app.screen.query_one(selector)
+            assert widget.region.y >= 0 and widget.region.bottom <= screen_h, selector
+        app.screen.query_one("#confirm", Button).focus()  # focusing must not scroll the steps away
+        await pilot.pause()
+        assert app.screen.scroll_y == 0
+        await pilot.press("escape")
+        await settle(pilot, app)
+        assert app.drivers["demo"].raw_sent == []
 
 
 def test_build_targets_falls_back_to_demo(tmp_path, monkeypatch):
@@ -154,3 +182,54 @@ async def test_stray_output_does_not_crash_app():
         print("stray stdout")
         print("stray stderr", file=sys.stderr)
         await pilot.pause()
+
+
+async def test_replace_ink_shows_guide_and_close_sends_nothing():
+    app = PrtApp(DEMO)
+    async with app.run_test(size=(130, 50)) as pilot:
+        await settle(pilot, app)
+        await pilot.press("k")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        details = str(app.screen.query_one("#details").render())
+        assert "Cyan 1% — replace" in details and "Yellow 12% — low" in details
+        assert "Ink Cartridge(s) Replacement" in details and "Nothing is sent" in details
+        assert str(app.screen.query_one("#cancel", Button).label) == "Close"
+        await pilot.click("#cancel")
+        await settle(pilot, app)
+        assert app.drivers["demo"].raw_sent == []
+        assert app.query_one(TabbedContent).active == "maintain"
+
+
+async def test_replace_ink_check_reports_the_swap(monkeypatch):
+    import dataclasses
+
+    from textual.widgets import RichLog
+
+    real, calls = FakeDriver.status, []
+
+    def status(self):
+        st = real(self)
+        calls.append(st)
+        if len(calls) <= 1:
+            return st
+        if len(calls) == 2:
+            return dataclasses.replace(st, state="processing")
+        inks = [dataclasses.replace(i, level=100) if i.name == "Cyan ink" else i for i in st.inks]
+        return dataclasses.replace(st, inks=inks)
+
+    monkeypatch.setattr(FakeDriver, "status", status)
+    monkeypatch.setattr("prt.maintenance.time.sleep", lambda s: None)
+    app = PrtApp(DEMO)
+    async with app.run_test(size=(130, 50)) as pilot:
+        await settle(pilot, app)
+        await pilot.press("m")
+        await pilot.pause()
+        await pilot.click("#btn-replace-ink")
+        await pilot.pause()
+        await pilot.click("#confirm")
+        await settle(pilot, app)
+        log = "\n".join(line.text for line in app.query_one("#log", RichLog).lines)
+        assert "charging" in log and "Cyan replaced — 1% → 100%" in log and "Magenta still reads 1%" in log
+        assert app.status is not None and app.status.inks[1].level == 100
+        assert app.drivers["demo"].raw_sent == []

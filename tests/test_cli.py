@@ -409,6 +409,101 @@ def test_identify_and_test_page(capsys):
     assert code == 0 and json.loads(out)["job_id"] > 0
 
 
+def _no_sending(monkeypatch):
+    """Fail the test if anything would reach the printer."""
+
+    def refuse(*_a, **_k):
+        raise AssertionError("replace-ink must not send anything to the printer")
+
+    for method in ("send_raw", "submit", "identify", "nozzle_check", "head_clean"):
+        monkeypatch.setattr(FakeDriver, method, refuse)
+
+
+def test_replace_ink_lists_cartridges_and_sends_nothing(capsys, monkeypatch):
+    _no_sending(monkeypatch)
+    code, out, _ = run(capsys, "-p", "demo", "-f", "json", "maintain", "replace-ink")
+    data = json.loads(out)
+    assert code == 0 and data["action"] == "replace_ink" and data["sent"] is False
+    assert [i["name"] for i in data["replace"]] == ["Cyan ink", "Magenta ink"]
+    assert [i["name"] for i in data["low"]] == ["Yellow ink"]
+    assert data["model_specific"] is True and "after" not in data
+    assert any("Ink Cartridge(s) Replacement" in s for s in data["steps"])
+
+
+def test_replace_ink_text_box(capsys, monkeypatch):
+    _no_sending(monkeypatch)
+    code, out, _ = run(capsys, "-p", "demo", "maintain", "replace-ink", "--no-wait")
+    assert code == 0
+    assert out.splitlines()[0] == "replace\tCyan ink\t1"
+    assert "step\t3\tLift the scanner unit" in out
+
+
+def test_replace_ink_needs_no_yes_in_agent_mode(capsys, monkeypatch):
+    monkeypatch.setenv("PRT_AGENT", "1")
+    assert run(capsys, "-p", "demo", "maintain", "replace-ink")[0] == 0
+
+
+def _status_sequence(monkeypatch, *changes):
+    """FakeDriver.status() returns the real status first, then one per ``changes`` (state, {ink: level})."""
+    import dataclasses
+
+    real = FakeDriver.status
+    calls = []
+
+    def status(self):
+        st = real(self)
+        calls.append(st)
+        if len(calls) == 1:
+            return st
+        state, levels = changes[min(len(calls) - 2, len(changes) - 1)]
+        inks = [dataclasses.replace(i, level=levels.get(i.name, i.level)) for i in st.inks]
+        return dataclasses.replace(st, state=state, inks=inks)
+
+    monkeypatch.setattr(FakeDriver, "status", status)
+    monkeypatch.setattr("prt.maintenance.time.sleep", lambda s: None)
+    return calls
+
+
+def test_replace_ink_recheck_waits_for_charging_and_reports(capsys, monkeypatch):
+    _no_sending(monkeypatch)
+    calls = _status_sequence(monkeypatch, ("processing", {}), ("idle", {"Cyan ink": 100}))
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    code, out, err = run(capsys, "-p", "demo", "-f", "json", "maintain", "replace-ink", "--wait")
+    after = json.loads(out)["after"]
+    assert code == 0 and len(calls) == 3 and after["state"] == "idle"
+    by_name = {r["name"]: r for r in after["inks"]}
+    assert by_name["Cyan ink"] == {"name": "Cyan ink", "before": 1, "after": 100, "result": "replaced"}
+    assert by_name["Magenta ink"]["result"] == "unchanged" and by_name["Black ink"]["result"] == "unchanged"
+    assert "charging" in err and "Cyan replaced" in err and "Magenta still reads 1%" in err
+    assert "Black" not in err  # only the cartridges that needed replacing are reported as unchanged
+
+
+def test_replace_ink_recheck_gives_up_while_still_charging(capsys, monkeypatch):
+    _status_sequence(monkeypatch, ("processing", {}))
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    code, out, err = run(capsys, "-p", "demo", "-f", "json", "maintain", "replace-ink", "--wait", "--wait-timeout", "0")
+    assert code == 0 and json.loads(out)["after"]["state"] == "processing"
+    assert "still charging" in err and "prt ink" in err
+
+
+def test_replace_ink_recheck_without_an_answer(capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    code, out, err = run(capsys, "-p", "demo", "-f", "json", "maintain", "replace-ink", "--wait")
+    assert code == 0 and json.loads(out)["after"] is None and "no answer" in err
+
+
+def test_ink_replacement_guide_generic_model_and_warnings():
+    from prt.maintenance import GENERIC_STEPS, ink_replacement_guide
+    from prt.models import Ink, Status
+
+    st = Status(state="offline", inks=[Ink("Black", "#000000", 80), Ink("Cyan", "#00FFFF", 10)])
+    guide = ink_replacement_guide(st, "Pantum M6500")
+    assert guide.model_specific is False and guide.steps == list(GENERIC_STEPS)
+    assert [i.name for i in guide.low] == ["Cyan"] and guide.replace == []
+    assert any("offline" in w for w in guide.warnings)
+    assert ink_replacement_guide(Status(state="idle"), None).warnings == ["the printer reports no cartridges"]
+
+
 def test_unsupported_capability(capsys, monkeypatch):
     from prt.drivers.ipp import IPPDriver
 

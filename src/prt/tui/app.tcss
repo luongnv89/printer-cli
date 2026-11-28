@@ -146,6 +146,21 @@ Button:disabled {
     margin-right: 2;
 }
 
+/* five maintenance buttons do not fit in one row below 100 columns: three to a row */
+#maintain-actions.narrow {
+    layout: grid;
+    grid-size: 3;
+    grid-columns: 1fr 1fr 1fr;
+    grid-rows: 3;
+    grid-gutter: 0 1;
+}
+
+#maintain-actions.narrow Button {
+    width: 100%;
+    min-width: 0;
+    margin-right: 0;
+}
+
 .hint {
     color: #FFFFFF;
     text-style: italic;
@@ -258,6 +273,7 @@ ConfirmScreen {
     width: 72;
     max-width: 95%;
     height: auto;
+    max-height: 100%;
     border: round #22C55E;
     background: #000000;
     padding: 1 2;
@@ -268,8 +284,17 @@ ConfirmScreen {
     margin-bottom: 1;
 }
 
-#dialog #details {
+/* A long guide (e.g. replace-ink) must scroll inside the modal, never overflow the screen:
+   the scroll box is capped below the viewport so the title and buttons always stay on screen
+   (dialog chrome is 10 rows: border 2 + padding 2 + question 2 + margins 2 + actions 3). */
+#dialog #details-scroll {
+    height: auto;
+    max-height: 56vh;
+    overflow-y: auto;
     margin-bottom: 1;
+}
+
+#dialog #details {
     height: auto;
 }
 
