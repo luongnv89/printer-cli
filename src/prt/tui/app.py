@@ -10,7 +10,7 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
@@ -85,7 +85,8 @@ class ConfirmScreen(ModalScreen[bool]):
                 details.append(w + "\n")
         with Vertical(id="dialog"):
             yield Label(self.question, id="question")
-            yield Static(details, id="details")
+            with VerticalScroll(id="details-scroll"):
+                yield Static(details, id="details")
             with Horizontal(classes="actions"):
                 yield Button(self.cancel_label, id="cancel")
                 label = self.confirm_label

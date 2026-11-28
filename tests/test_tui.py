@@ -115,6 +115,30 @@ async def test_narrow_terminal_stacks_panels():
             assert button.region.right <= 80 and button.region.width > 0, button.id
 
 
+async def test_replace_ink_dialog_fits_an_80x24_screen():
+    """The long replace-ink guide scrolls inside the modal instead of overflowing a 24-row screen."""
+    app = PrtApp(DEMO)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(pilot, app)
+        await pilot.press("k")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        screen_h = app.screen.size.height
+        dialog = app.screen.query_one("#dialog")
+        assert dialog.region.y >= 0 and dialog.region.bottom <= screen_h
+        scroll = app.screen.query_one("#details-scroll")
+        assert scroll.is_scrollable and scroll.max_scroll_y > 0  # the guide is longer than the box
+        for selector in ("#question", "#details", "#cancel", "#confirm"):
+            widget = app.screen.query_one(selector)
+            assert widget.region.y >= 0 and widget.region.bottom <= screen_h, selector
+        app.screen.query_one("#confirm", Button).focus()  # focusing must not scroll the steps away
+        await pilot.pause()
+        assert app.screen.scroll_y == 0
+        await pilot.press("escape")
+        await settle(pilot, app)
+        assert app.drivers["demo"].raw_sent == []
+
+
 def test_build_targets_falls_back_to_demo(tmp_path, monkeypatch):
     monkeypatch.setattr("prt.discovery.discover", lambda timeout=2.0: [])
     targets, notice = build_targets(Config(path=tmp_path / "c.toml"), None)
