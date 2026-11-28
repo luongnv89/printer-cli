@@ -149,6 +149,7 @@ check maintain-clean-refused 1 'refused for safety' -- -p demo maintain clean --
 check maintain-clean-forced 0 ''                -- -p demo maintain clean --yes --force
 check maintain-test-page    0 ''                -- -p demo maintain test-page --yes
 check maintain-identify     0 ''                -- -p demo maintain identify
+check maintain-replace-ink  0 '"sent": false'   -- -p demo -f json maintain replace-ink --no-wait
 
 # --- Scanner ------------------------------------------------------------------------
 check scan-pdf              0 ''                -- -p demo scan -o "$T/scan.pdf"

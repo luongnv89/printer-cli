@@ -146,6 +146,21 @@ Button:disabled {
     margin-right: 2;
 }
 
+/* five maintenance buttons do not fit in one row below 100 columns: three to a row */
+#maintain-actions.narrow {
+    layout: grid;
+    grid-size: 3;
+    grid-columns: 1fr 1fr 1fr;
+    grid-rows: 3;
+    grid-gutter: 0 1;
+}
+
+#maintain-actions.narrow Button {
+    width: 100%;
+    min-width: 0;
+    margin-right: 0;
+}
+
 .hint {
     color: #FFFFFF;
     text-style: italic;

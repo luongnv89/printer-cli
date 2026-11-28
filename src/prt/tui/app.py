@@ -30,7 +30,16 @@ from prt import cache, guard
 from prt.config import Config
 from prt.drivers.base import Driver, PrinterError, Unreachable
 from prt.drivers.registry import make_driver
-from prt.maintenance import Preflight, head_clean_preflight, nozzle_check_preflight
+from prt.maintenance import (
+    SWAP_CHECK_TIMEOUT,
+    Preflight,
+    head_clean_preflight,
+    ink_replacement_guide,
+    ink_swap_report,
+    ink_swap_result,
+    nozzle_check_preflight,
+    wait_until_charged,
+)
 from prt.models import Capability, PrinterInfo, PrintOptions, ScanSettings, Status, Target
 from prt.tui.widgets import (
     AMBER,
@@ -53,13 +62,20 @@ class ConfirmScreen(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(
-        self, question: str, preflight: Preflight | None = None, confirm: str = "Confirm", danger: bool = False
+        self,
+        question: str,
+        preflight: Preflight | None = None,
+        confirm: str = "Confirm",
+        danger: bool = False,
+        details: Text | None = None,
+        cancel: str = "Cancel",
     ):
         super().__init__()
         self.question, self.preflight, self.confirm_label, self.danger = question, preflight, confirm, danger
+        self.details, self.cancel_label = details, cancel
 
     def compose(self) -> ComposeResult:
-        details = Text()
+        details = self.details.copy() if self.details else Text()
         if self.preflight:
             for b in self.preflight.blockers:
                 details.append("✗ ", style=f"bold {RED}")
@@ -71,7 +87,7 @@ class ConfirmScreen(ModalScreen[bool]):
             yield Label(self.question, id="question")
             yield Static(details, id="details")
             with Horizontal(classes="actions"):
-                yield Button("Cancel", id="cancel")
+                yield Button(self.cancel_label, id="cancel")
                 label = self.confirm_label
                 if self.preflight and not self.preflight.ok:
                     label = f"{label} anyway"
@@ -110,6 +126,7 @@ class PrtApp(App):
         Binding("n", "nozzle", "Nozzle check"),
         Binding("c", "clean", "Clean"),
         Binding("i", "identify", "Identify"),
+        Binding("k", "replace_ink", "Replace ink", show=False),  # the footer is full at 80 columns
         Binding("q", "quit", "Quit"),
         *[Binding(str(k), f"switch({k - 1})", show=False) for k in range(1, 10)],
     ]
@@ -144,10 +161,11 @@ class PrtApp(App):
                     "broken — cleaning uses ink and fills the waste pad.",
                     classes="hint",
                 )
-                with Horizontal(classes="actions"):
+                with Horizontal(classes="actions", id="maintain-actions"):
                     yield Button("Nozzle check", id="btn-nozzle")
                     yield Button("Head cleaning", id="btn-clean")
                     yield Button("Test page", id="btn-test")
+                    yield Button("Replace ink", id="btn-replace-ink")
                     yield Button("Identify", id="btn-identify")
                 yield RichLog(id="log", markup=False, highlight=False, wrap=True)
             with TabPane("Print", id="print"):
@@ -256,6 +274,7 @@ class PrtApp(App):
 
     def on_resize(self, event) -> None:
         self.query_one("#dash").set_class(event.size.width < 100, "narrow")
+        self.query_one("#maintain-actions").set_class(event.size.width < 100, "narrow")
 
     # --- state ------------------------------------------------------------------------
     @property
@@ -366,6 +385,66 @@ class PrtApp(App):
     @on(Button.Pressed, "#btn-identify")
     def _b_identify(self) -> None:
         self._run_action("identify")
+
+    @on(Button.Pressed, "#btn-replace-ink")
+    def _b_replace_ink(self) -> None:
+        self.action_replace_ink()
+
+    def action_replace_ink(self) -> None:
+        """Show which cartridges to swap and the steps on the printer; sends nothing. Checks the swap on request."""
+        st = self.status or Status(state="unknown")
+        guide = ink_replacement_guide(st, self.info.make_model if self.info else None)
+        swap = guide.replace + guide.low
+        details = Text()
+        for ink in swap:
+            sym, colour = ("✗ ", RED) if ink.state == "replace" else ("▲ ", AMBER)
+            details.append(sym, style=f"bold {colour}")
+            details.append(f"{ink.name.replace(' ink', '')} {ink.level}% — {ink.state}\n")
+        if st.inks and not swap:
+            details.append("No cartridge is low — you can still replace one early.\n")
+        warnings = guide.warnings + (
+            ["the printer is not answering — this is its last known status"] if st.stale else []
+        )
+        for w in warnings:
+            details.append("▲ ", style=f"bold {AMBER}")
+            details.append(w + "\n")
+        details.append("\n")
+        if not guide.model_specific:
+            details.append("Generic steps — see the printer's manual for its own.\n", style="dim")
+        for n, step in enumerate(guide.steps, 1):
+            details.append(f"{n}. {step}\n")
+        details.append(
+            "\nNothing is sent to the printer. Once you have selected Completed, check the swap.", style="dim"
+        )
+        self.query_one(TabbedContent).active = "maintain"
+
+        def done(check: bool | None) -> None:
+            if check:
+                self._check_ink_swap(st, [i.name for i in swap])
+
+        self.push_screen(
+            ConfirmScreen("Replace ink cartridges", confirm="Check the swap", details=details, cancel="Close"), done
+        )
+
+    @work(thread=True, exclusive=True, group="swap")
+    def _check_ink_swap(self, before: Status, swap: list[str]) -> None:
+        name = self.target.name
+        self.call_from_thread(self.log_line, "info", "re-reading the ink to check the swap")
+        try:
+            after = wait_until_charged(
+                self.driver().status,
+                SWAP_CHECK_TIMEOUT,
+                lambda: self.call_from_thread(
+                    self.log_line, "info", "the printer is busy charging the new ink — waiting"
+                ),
+            )
+        except PrinterError as exc:
+            self.call_from_thread(self.log_line, "err", f"could not re-read the ink: {exc} — try again in a minute")
+            return
+        cache.save(name, after)
+        for level, message, detail in ink_swap_report(ink_swap_result(before, after), swap, after):
+            self.call_from_thread(self.log_line, level, f"{message} — {detail}")
+        self.call_from_thread(self._apply, name, after, self.info, None)
 
     def _maintenance(self, kind: str) -> None:
         st = self.status or Status(state="unknown")
