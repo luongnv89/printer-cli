@@ -107,7 +107,7 @@ class Config:
             return next(iter(self.printers.values()))
         from prt.discovery import discover
 
-        found = [p for p in discover(timeout=2.0) if p.ipp]
+        found = [p for p in discover(timeout=2.0) if p.ipp and p.host]
         if len(found) == 1:
             return found[0].to_target()
         if not found:

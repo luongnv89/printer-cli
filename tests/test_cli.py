@@ -326,6 +326,33 @@ def test_discover_does_not_save_scanner_only_devices(capsys, monkeypatch):
     assert not config_path().exists()
 
 
+def test_discover_saves_a_sleeping_printer_and_names_one_it_cannot_reach(capsys, monkeypatch):
+    """Known to the print system but silent: saved when the Bonjour cache gave its host, else only named."""
+    asleep = _dev("Pantum-368C8F.local", model="Pantum M7100DW Series", answered=False)
+    gone = Discovered(name="HP OfficeJet Pro 6970", host="", ipp=True, answered=False)
+    _discovers(monkeypatch, XP, asleep, gone)
+    code, out, err = run(capsys, "discover")
+    assert code == 0
+    assert out.splitlines() == [
+        "EPSON XP-6000 Series\tEPSON721655.local\t192.168.1.70\tipp\txp-6000\tadded",
+        "Pantum M7100DW Series\tPantum-368C8F.local\t\tipp\tpantum-m7100dw\tadded",
+    ]
+    assert "not answering: Pantum M7100DW Series, HP OfficeJet Pro 6970" in err and "asleep" in err
+    assert Config.load().printers["pantum-m7100dw"].host == "Pantum-368C8F.local"
+    code, out, _ = run(capsys, "-f", "json", "discover")
+    assert [(d["host"], d["answered"]) for d in json.loads(out)] == [
+        ("EPSON721655.local", True),
+        ("Pantum-368C8F.local", False),
+    ]
+
+
+def test_discover_with_only_unreachable_known_printers_writes_no_config(capsys, monkeypatch):
+    _discovers(monkeypatch, Discovered(name="HP OfficeJet Pro 6970", host="", ipp=True, answered=False))
+    code, out, err = run(capsys, "discover")
+    assert code == 0 and out == "" and "not answering: HP OfficeJet Pro 6970" in err
+    assert not config_path().exists()
+
+
 def test_discover_with_nothing_found_writes_no_config(capsys, monkeypatch):
     _discovers(monkeypatch)
     code, out, err = run(capsys, "discover")

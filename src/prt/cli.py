@@ -557,12 +557,21 @@ def discover(timeout: float = typer.Option(3.0, "--wait", help="Seconds to liste
         sys.stderr.write(
             style.render(STATE.err, Text(f"listening for printers for {timeout:g}s…", style=ROLES["dim"])) + "\n"
         )
-    found = run(timeout)
-    if not found:
+    everything = run(timeout)
+    # A printer the print system knows whose address its Bonjour cache no longer has: name it only.
+    found = [f for f in everything if f.host]
+    silent = [f.name for f in everything if not f.answered]
+    if not everything:
         STATE.note(
             "warn",
             "no printers answered",
             "a sleeping printer does not reply to discovery — wake it (press a button) and retry",
+        )
+    elif silent:
+        STATE.note(
+            "warn",
+            f"known to this computer but not answering: {', '.join(silent)}",
+            "probably asleep or off — press a button on the printer, then retry",
         )
     cfg = STATE.cfg
     results = _save_discovered(cfg, found)
@@ -583,7 +592,13 @@ def discover(timeout: float = typer.Option(3.0, "--wait", help="Seconds to liste
         if not found:
             return style.box("discover", [style.seg("no printers answered", "dim")], mode, footer="0 found")
         rows = [
-            [f.make_model or f.name, f.host, f.addresses[0] if f.addresses else "", " ".join(f.services), name or ""]
+            [
+                f.make_model or f.name,
+                f.host,
+                f.addresses[0] if f.addresses else ("" if f.answered else "not answering"),
+                " ".join(f.services),
+                name or "",
+            ]
             for f, (name, _) in zip(found, results)
         ]
         body: list[Text | None] = [*style.table_rows(["model", "host", "address", "services", "saved as"], rows, mode)]
