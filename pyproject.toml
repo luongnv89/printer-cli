@@ -86,9 +86,9 @@ select = ["E4", "E7", "E9", "F"]
 [tool.bandit]
 skips = [
     "B311",  # random: seeded layout randomness only (puzzle, bingo, booth); tokens and nonces use `secrets`
-    "B404",  # import subprocess: needed to run CUPS lp/lpstat and git
+    "B404",  # import subprocess: needed to run CUPS lp/lpstat, ippfind and git
     "B603",  # no shell: argv lists; user values only as option values or absolute paths (B602/B604 stay on)
-    "B607",  # partial executable path: lp, lpstat and git are found on PATH by design
+    "B607",  # partial executable path: lp, lpstat, ippfind and git are found on PATH by design
 ]
 
 # The mypy pre-commit hook type-checks src/ with these settings. A `# type: ignore[code]` carries its reason

@@ -47,3 +47,30 @@ def test_bad_toml(tmp_path):
 def test_timeout_env(tmp_path, monkeypatch):
     monkeypatch.setenv("PRT_TIMEOUT", "9")
     assert Config.load(tmp_path / "none.toml").timeout == 9.0
+
+
+def test_resolve_skips_a_known_printer_without_an_address(tmp_path, monkeypatch):
+    from prt.discovery import Discovered
+
+    live = Discovered(name="EPSON XP-6000 Series", host="EPSON721655.local", ipp=True)
+    gone = Discovered(name="HP OfficeJet Pro 6970", host="", ipp=True, answered=False)
+    monkeypatch.setattr("prt.discovery.discover", lambda timeout=2.0: [live, gone])
+    assert Config(path=tmp_path / "c.toml").resolve(None).host == "EPSON721655.local"
+
+
+def test_resolve_prefers_a_printer_that_answered_over_a_cached_asleep_one(tmp_path, monkeypatch):
+    from prt.discovery import Discovered
+
+    live = Discovered(name="EPSON XP-6000 Series", host="EPSON721655.local", ipp=True)
+    asleep = Discovered(name="Pantum M7100DW", host="Pantum.local", ipp=True, answered=False)
+    monkeypatch.setattr("prt.discovery.discover", lambda timeout=2.0: [live, asleep])
+    assert Config(path=tmp_path / "c.toml").resolve(None).host == "EPSON721655.local"
+
+
+def test_resolve_does_not_pick_a_printer_that_only_the_cache_knows(tmp_path, monkeypatch):
+    from prt.discovery import Discovered
+
+    asleep = Discovered(name="Pantum M7100DW", host="Pantum.local", ipp=True, answered=False)
+    monkeypatch.setattr("prt.discovery.discover", lambda timeout=2.0: [asleep])
+    with pytest.raises(PrinterError, match="known but not answering: Pantum M7100DW"):
+        Config(path=tmp_path / "c.toml").resolve(None)

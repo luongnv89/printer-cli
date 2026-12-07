@@ -53,6 +53,8 @@ prt tui                                             # full-screen dashboard
 
 Every command also works against the built-in replay: `prt -p demo status`, `prt -p demo tui`.
 
+A printer in power save stops answering discovery. When this computer's print system already knows it (it is in System Settings → Printers & Scanners, or is a CUPS queue on Linux), `discover` names it in a *not answering* note so you know to wake it and retry, and also lists and saves it when the system's Bonjour cache still has its address (read with `ippfind`).
+
 Printers that `discover` can't see (another subnet, mDNS blocked) can be added by hand. `prt list` then shows which saved printers answer (here `office` points at the demo printer):
 
 ```bash
@@ -88,7 +90,7 @@ prt list
 | `prt status [--watch N]` | State, alerts, ink, paper, waste pad. `--watch` prints one line per sample |
 | `prt ink` | Ink levels only |
 | `prt overview` | System, software and hardware: model, serial, firmware, uptime, page count, formats, media, scanner, capabilities |
-| `prt discover` | mDNS scan for printers and scanners. Saves each new printer under a short name; printers already saved and the default are left as they are |
+| `prt discover` | mDNS scan for printers and scanners. Saves each new printer under a short name; printers already saved and the default are left as they are. Printers this computer's print system knows that did not answer (asleep) are listed as not answering, and saved when the Bonjour cache still has their address |
 | `prt list [--no-check]` | Saved printers and whether each one is online or offline (same as `prt printers list`) |
 | `prt printers list/add/remove/default` | Manage saved printers. `list` checks each printer's connection and shows it as online or offline; `--no-check` skips the check |
 | `prt maintain nozzle-check` | Print the nozzle check pattern |
@@ -122,7 +124,7 @@ prt list
 | `prt skills list` / `prt skills install [--claude] [--agents] [--project] [--dir PATH] [--force]` | List the agent skills that come with prt, or install them for Claude Code or other agents (see [Agent skills](#agent-skills)) |
 
 **Global options**, which can go before or after the command:
-- `-p/--printer NAME|HOST` picks the printer.
+- `-p/--printer NAME|HOST` picks the printer: a saved name from `prt list`, a hostname or an IP, e.g. `prt status -p office` or `prt maintain clean -p office`. Without it, commands use the default printer (`prt printers default NAME` sets it). Every command that talks to a printer says this at the end of its `--help`.
 - `-f/--format json` prints machine-readable output, and errors as a JSON object (see [Scripting](#scripting)).
 - `--no-color` turns colour off.
 - `-q` hides notes and prints only results.
@@ -852,6 +854,7 @@ The `site/` folder holds the examples site: a static slideshow of every example 
 ## Troubleshooting
 
 - **"cannot reach printer"**: the printer is probably asleep. Press any button on it, or check `prt discover`.
+- **System Settings shows a printer as "Idle" but `prt discover` says it is not answering**: macOS shows its own queue's last known state; the printer itself is in power save. Wake it (press a button, or `ping` its address a few times) and retry.
 - **Shell completion isn't detected**: write the script out manually, e.g. `_PRT_COMPLETE=source_zsh prt > ~/.zfunc/_prt`.
 - **PDF won't print**: add the printer in System Settings → Printers so a CUPS queue exists, or print a JPEG.
 

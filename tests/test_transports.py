@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from prt.discovery import merge
+from prt.discovery import Discovered, cups_bonjour_queues, known_to_system, merge
 from prt.models import PrintOptions, ScanSettings
 from prt.printing import cups_print, match_queue
 from prt.transport import escl, snmp
@@ -127,6 +127,89 @@ def test_discovery_merge_prefers_plain_ipp_and_maps_scanner():
     assert d.services == ["ipp", "escl"]
     assert d.suggested_name() == "xp-6000"
     assert d.to_target().scan_port == 443
+
+
+LPSTAT_V = (
+    "device for EPSON_XP_6000_Series: dnssd://EPSON%20XP-6000%20Series._ipps._tcp.local./?uuid=cfe92100-67c4\n"
+    "device for Pantum_M7100DW_Series_368C8F: "
+    "dnssd://Pantum%20M7100DW%20Series%20368C8F._ipps._tcp.local./?uuid=94674115-4103\n"
+    "device for Pantum_copy: dnssd://Pantum%20M7100DW%20Series%20368C8F._ipp._tcp.local./?uuid=94674115-4103\n"
+    "device for HP: dnssd://HP%20OfficeJet%20Pro%206970%20%5B1D426D%5D._ipp._tcp.local./\n"
+    "device for Office: ipp://office.local/ipp/print\n"
+    "device for Old_LPD: dnssd://Old%20Printer._printer._tcp.local./\n"
+)
+
+
+def test_cups_bonjour_queues_reads_ipp_dnssd_devices_only():
+    assert cups_bonjour_queues(LPSTAT_V) == [
+        ("EPSON XP-6000 Series", "_ipps._tcp", "cfe92100-67c4"),
+        ("Pantum M7100DW Series 368C8F", "_ipps._tcp", "94674115-4103"),
+        ("Pantum M7100DW Series 368C8F", "_ipp._tcp", "94674115-4103"),
+        ("HP OfficeJet Pro 6970 [1D426D]", "_ipp._tcp", None),
+    ]
+
+
+def _system(monkeypatch, cached, have=("lpstat", "ippfind")):
+    """Stub lpstat (LPSTAT_V) and ippfind (`cached`: "instance.regtype" -> printf line); log the commands."""
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[0] == "lpstat":
+            return SimpleNamespace(returncode=0, stdout=LPSTAT_V, stderr="")
+        line = cached.get(cmd[3].removesuffix(".local."), "")
+        return SimpleNamespace(returncode=0 if line else 1, stdout=line, stderr="")
+
+    monkeypatch.setattr("prt.discovery.shutil.which", lambda name: f"/usr/bin/{name}" if name in have else None)
+    monkeypatch.setattr("subprocess.run", fake_run)
+    return calls
+
+
+PANTUM_CACHE = {
+    "Pantum M7100DW Series 368C8F._ipp._tcp": "Pantum-368C8F.local.\t631\tipp/print\t\tPantum M7100DW Series\n",
+    "Pantum M7100DW Series 368C8F._ipps._tcp": "Pantum-368C8F.local.\t443\tipp/print\t\tPantum M7100DW Series\n",
+    "Pantum M7100DW Series 368C8F._uscan._tcp": "Pantum-368C8F.local.\t8080\t\teSCL\tPantum M7100DW Series\n",
+}
+
+
+def test_known_to_system_resolves_a_sleeping_printer_from_the_cache(monkeypatch):
+    """The Epson answered; the Pantum (two queues, one device) did not but is cached; the HP is not cached."""
+    calls = _system(monkeypatch, PANTUM_CACHE)
+    epson = Discovered(name="EPSON XP-6000 Series", host="EPSON721655.local", uuid="CFE92100-67C4", ipp=True)
+    hp, pantum = known_to_system([epson], timeout=1.5)
+    assert (hp.name, hp.host, hp.uuid, hp.answered, hp.services) == (
+        "HP OfficeJet Pro 6970 [1D426D]",
+        "",
+        None,
+        False,
+        ["ipp"],
+    )
+    assert (pantum.host, pantum.make_model, pantum.uuid, pantum.answered) == (
+        "Pantum-368C8F.local",
+        "Pantum M7100DW Series",
+        "94674115-4103",
+        False,
+    )
+    assert pantum.to_target("p").ipp_port == 631 and not pantum.ipp_tls and pantum.ipp_path == "/ipp/print"
+    assert (pantum.scan_port, pantum.scan_tls, pantum.scan_path) == (8080, False, "/eSCL")
+    lookups = [c for c in calls if c[0] == "ippfind"]
+    assert len(lookups) == 8 and all(c[1:3] == ["-T", "1.5"] for c in lookups)  # 2 devices x 4 regtypes
+    assert not any("EPSON" in c[3] for c in lookups)
+
+
+def test_known_to_system_without_ippfind_names_printers_only(monkeypatch):
+    _system(monkeypatch, PANTUM_CACHE, have=("lpstat",))
+    found = known_to_system([])
+    assert [(d.name, d.host, d.answered) for d in found] == [
+        ("EPSON XP-6000 Series", "", False),
+        ("HP OfficeJet Pro 6970 [1D426D]", "", False),
+        ("Pantum M7100DW Series 368C8F", "", False),
+    ]
+
+
+def test_known_to_system_without_cups_finds_nothing(monkeypatch):
+    calls = _system(monkeypatch, PANTUM_CACHE, have=())
+    assert known_to_system([]) == [] and calls == []
 
 
 def test_cups_queue_matching():
