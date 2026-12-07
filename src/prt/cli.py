@@ -97,7 +97,7 @@ STATE = State()
 app = typer.Typer(
     name="prt",
     help="Control network printers from the terminal: status, ink, maintenance, printing and scanning.",
-    epilog="Examples:  prt status  ·  prt ink -f json  ·  prt scan -o doc.pdf  ·  prt tui",
+    epilog="Examples:  prt status  ·  prt status -p office  ·  prt ink -f json  ·  prt scan -o doc.pdf  ·  prt tui",
     no_args_is_help=True,
     add_completion=True,
     pretty_exceptions_enable=False,
@@ -133,7 +133,12 @@ def _version(value: bool) -> None:
 @app.callback()
 def root(
     printer: Optional[str] = typer.Option(
-        None, "--printer", "-p", envvar="PRT_PRINTER", help="Saved printer name, hostname or IP (or 'demo')."
+        None,
+        "--printer",
+        "-p",
+        envvar="PRT_PRINTER",
+        help="Printer to act on: a saved name (see `prt list`), a hostname or IP, or 'demo'. Without it, the default "
+        "printer. Works anywhere on the line: `prt status -p office`.",
     ),
     fmt: Fmt = typer.Option(Fmt.text, "--format", "-f", help="Output format."),
     no_color: bool = typer.Option(False, "--no-color", help="Disable colour (also: NO_COLOR=1)."),
@@ -3072,6 +3077,28 @@ def _configure_help(argv: list[str]) -> None:
     ru.STYLE_ERRORS_PANEL_BORDER = ROLES["err"]
     setattr(ru, "STYLE_METAVAR", ROLES["dim"] if hasattr(ru, "STYLE_METAVAR") else None)  # gone in newer typer
 
+
+# Every command that talks to a printer says in its help how to pick one: -p is a global option,
+# so a command's own --help would not show it.
+PRINTER_EPILOG = (
+    "Printer: the default one (`prt list` marks it). To use another, add -p NAME anywhere, "
+    "e.g. `prt status -p office`; NAME is a saved name from `prt list`, a hostname or an IP."
+)
+NO_PRINTER_COMMANDS = {"discover", "list", "styles", "schema"}
+
+
+def _add_printer_epilogs() -> None:
+    for group in app.registered_groups:
+        if group.typer_instance in (maintain_app, jobs_app, puzzle_app):
+            group.epilog = PRINTER_EPILOG
+    for typer_app in (app, maintain_app, jobs_app, puzzle_app):
+        for info in typer_app.registered_commands:
+            name = info.name or (info.callback.__name__ if info.callback else "")
+            if name not in NO_PRINTER_COMMANDS and info.epilog is None:
+                info.epilog = PRINTER_EPILOG
+
+
+_add_printer_epilogs()
 
 GLOBAL_WITH_VALUE = {"-p", "--printer", "-f", "--format", "--timeout", "--config"}
 GLOBAL_FLAGS = {"--no-color", "-q", "--quiet", "-v", "--verbose"}

@@ -30,6 +30,21 @@ def run(capsys, *args):
 
 @pytest.mark.parametrize(
     "argv",
+    [["status"], ["print"], ["maintain"], ["maintain", "clean"], ["jobs", "wait"], ["puzzle", "sudoku"], ["tui"]],
+)
+def test_printer_commands_say_how_to_pick_the_printer(capsys, argv):
+    code, out, _ = run(capsys, "--no-color", *argv, "--help")
+    assert code == 0 and "-p NAME" in " ".join(out.split())
+
+
+@pytest.mark.parametrize("argv", [["styles"], ["schema"], ["discover"], ["list"], ["printers", "add"]])
+def test_commands_without_a_printer_do_not_mention_picking_one(capsys, argv):
+    code, out, _ = run(capsys, "--no-color", *argv, "--help")
+    assert code == 0 and "-p NAME" not in " ".join(out.split())
+
+
+@pytest.mark.parametrize(
+    "argv",
     [
         [],
         ["--help"],

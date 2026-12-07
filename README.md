@@ -124,7 +124,7 @@ prt list
 | `prt skills list` / `prt skills install [--claude] [--agents] [--project] [--dir PATH] [--force]` | List the agent skills that come with prt, or install them for Claude Code or other agents (see [Agent skills](#agent-skills)) |
 
 **Global options**, which can go before or after the command:
-- `-p/--printer NAME|HOST` picks the printer.
+- `-p/--printer NAME|HOST` picks the printer: a saved name from `prt list`, a hostname or an IP, e.g. `prt status -p office` or `prt maintain clean -p office`. Without it, commands use the default printer (`prt printers default NAME` sets it). Every command that talks to a printer says this at the end of its `--help`.
 - `-f/--format json` prints machine-readable output, and errors as a JSON object (see [Scripting](#scripting)).
 - `--no-color` turns colour off.
 - `-q` hides notes and prints only results.
