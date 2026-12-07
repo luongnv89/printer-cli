@@ -53,7 +53,7 @@ prt tui                                             # full-screen dashboard
 
 Every command also works against the built-in replay: `prt -p demo status`, `prt -p demo tui`.
 
-A printer in power save stops answering discovery. When this computer's print system already knows it (it is in System Settings → Printers & Scanners, or is a CUPS queue on Linux), `discover` still lists it as *not answering*: it saves it when the system's Bonjour cache still has its address (read with `ippfind`), and otherwise names it so you know to wake it and retry.
+A printer in power save stops answering discovery. When this computer's print system already knows it (it is in System Settings → Printers & Scanners, or is a CUPS queue on Linux), `discover` names it in a *not answering* note so you know to wake it and retry, and also lists and saves it when the system's Bonjour cache still has its address (read with `ippfind`).
 
 Printers that `discover` can't see (another subnet, mDNS blocked) can be added by hand. `prt list` then shows which saved printers answer (here `office` points at the demo printer):
 

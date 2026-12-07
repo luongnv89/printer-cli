@@ -563,7 +563,8 @@ def discover(timeout: float = typer.Option(3.0, "--wait", help="Seconds to liste
             style.render(STATE.err, Text(f"listening for printers for {timeout:g}s…", style=ROLES["dim"])) + "\n"
         )
     everything = run(timeout)
-    # A printer the print system knows whose address its Bonjour cache no longer has: name it only.
+    # Every printer the print system knows that did not answer is named in the note; one whose address
+    # the Bonjour cache still has is also listed and saved, one the cache no longer has is only named.
     found = [f for f in everything if f.host]
     silent = [f.name for f in everything if not f.answered]
     if not everything:

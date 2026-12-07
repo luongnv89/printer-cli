@@ -107,10 +107,19 @@ class Config:
             return next(iter(self.printers.values()))
         from prt.discovery import discover
 
-        found = [p for p in discover(timeout=2.0) if p.ipp and p.host]
+        candidates = [p for p in discover(timeout=2.0) if p.ipp and p.host]
+        # A printer known from the system's Bonjour cache did not answer (likely asleep): pick among those that did.
+        found = [p for p in candidates if p.answered]
         if len(found) == 1:
             return found[0].to_target()
         if not found:
+            asleep = [p.name for p in candidates]
+            if asleep:
+                raise PrinterError(
+                    f"no printer configured and none answering; known but not answering: {', '.join(asleep)}",
+                    hint="wake the printer (press a button) and retry, or pick one with --printer",
+                    exit_code=2,
+                )
             raise PrinterError(
                 "no printer configured and none found on the network",
                 hint="wake the printer and run `prt discover`, or `prt printers add NAME HOST`",
