@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from prt.config import cache_dir
-from prt.models import Alert, Ink, Severity, Status, Tray, to_dict
+from prt.models import Alert, Ink, Severity, Status, Tray, to_dict, unique_alerts
 
 
 def _file(name: str, base: Path | None = None) -> Path:
@@ -44,8 +44,11 @@ def load(name: str, base: Path | None = None) -> Status | None:
                 for i in data["inks"]
             ],
             trays=[Tray(**t) for t in data.get("trays", [])],
-            alerts=[Alert(a["code"], Severity(a["severity"]), a["message"]) for a in data.get("alerts", [])],
-            reasons=data.get("reasons", []),
+            # Older caches can hold a reason the printer sent twice; one alert each.
+            alerts=unique_alerts(
+                [Alert(a["code"], Severity(a["severity"]), a["message"]) for a in data.get("alerts", [])]
+            ),
+            reasons=list(dict.fromkeys(data.get("reasons", []))),
             waste=data.get("waste"),
             waste_level=data.get("waste_level"),
             queued_jobs=data.get("queued_jobs", 0),

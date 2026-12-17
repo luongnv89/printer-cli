@@ -102,6 +102,21 @@ class Alert:
     message: str
 
 
+def unique_alerts(alerts: list[Alert]) -> list[Alert]:
+    """The alerts with repeats dropped, first one kept: a printer can send the same state reason twice.
+
+    An alert is a repeat only when its code and its message are the same, so two cartridges whose names
+    share a short label (and so an `ink-…` code) keep an alert each.
+    """
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for a in alerts:
+        if (a.code, a.message) not in seen:
+            seen.add((a.code, a.message))
+            out.append(a)
+    return out
+
+
 @dataclass
 class Job:
     id: int

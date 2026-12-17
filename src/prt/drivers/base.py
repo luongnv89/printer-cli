@@ -91,6 +91,19 @@ class Driver(ABC):
     def jobs(self, include_completed: bool = False) -> list[Job]:
         raise Unsupported(self, Capability.JOBS)
 
+    # --- side channels (read-only; the replay driver answers them from its fixture) ----------------
+    def addresses(self) -> list[str]:
+        """The IP addresses the printer's host name resolves to."""
+        from prt.transport import resolve
+
+        return resolve.addresses(self.target.host)
+
+    def snmp_facts(self) -> dict[str, Any]:
+        """Name, location, contact, serial, page count, uptime and MAC address over SNMP; empty when it does not answer."""
+        from prt.transport import snmp
+
+        return snmp.facts(self.target.host, self.target.snmp_community, timeout=min(self.timeout, 1.5))
+
     def job(self, job_id: int) -> Job | None:
         """One job, active or finished; None when the printer no longer (or never) knew it."""
         return next((j for j in self.jobs(include_completed=True) if j.id == job_id), None)

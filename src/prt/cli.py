@@ -30,7 +30,7 @@ from prt.maintenance import (
     nozzle_check_preflight,
     wait_until_charged,
 )
-from prt.models import Capability, Job, PrintOptions, ScanSettings, Severity, Status, Target, to_dict
+from prt.models import Capability, Job, PrinterInfo, PrintOptions, ScanSettings, Severity, Status, Target, to_dict
 from prt.style import ROLES, Mode, t
 
 if TYPE_CHECKING:
@@ -418,15 +418,11 @@ def ink() -> None:
     _finish_stale()
 
 
-@app.command()
-def overview() -> None:
-    """System, software and hardware: model, serial, firmware, uptime, counters, capabilities."""
-    d = STATE.driver()
-    info = d.info()
-    scanner: dict[str, Any] = {}
-    if d.supports(Capability.SCAN):
-        scanner = _scanner_info(d)
-    info.scanner = scanner
+def _overview_pairs(
+    info: PrinterInfo, network: list[tuple[str, Any]] | None = None
+) -> list[tuple[str, list[tuple[str, Any]]]]:
+    """The overview's sections and their (key, value) rows; `network` adds rows to the network section."""
+    scanner = info.scanner
     pairs: list[tuple[str, list[tuple[str, Any]]]] = [
         (
             "system",
@@ -460,7 +456,7 @@ def overview() -> None:
                 ("media", ", ".join(info.media[:10]) + (" …" if len(info.media) > 10 else "")),
             ],
         ),
-        ("network", [("host", info.host), ("uris", "  ".join(info.uris))]),
+        ("network", [("host", info.host), *(network or []), ("uris", "  ".join(info.uris))]),
     ]
     if scanner:
         pairs.append(
@@ -475,29 +471,48 @@ def overview() -> None:
             )
         )
     pairs.append(("capabilities", [("supported", ", ".join(c.replace("_", "-") for c in info.capabilities))]))
+    return pairs
+
+
+def _pairs_rows(pairs: list[tuple[str, list[tuple[str, Any]]]], key_w: int = 15) -> list[Text | None]:
+    """Box rows for sections of (key, value) pairs; empty values are left out, None separates the sections."""
+    rows: list[Text | None] = []
+    for i, (section, items) in enumerate(pairs):
+        if i:
+            rows.append(None)
+        rows.append(style.seg(section, "title"))
+        for k, v in items:
+            if v in (None, ""):
+                continue
+            r = style.seg(f"  {k:<{key_w}}", "dim")
+            r.append(style.escape(v))
+            rows.append(r)
+    return rows
+
+
+def _pairs_plain(pairs: list[tuple[str, list[tuple[str, Any]]]]) -> list[str]:
+    return [style.plain_record(section, k, v) for section, items in pairs for k, v in items if v not in (None, "")]
+
+
+@app.command()
+def overview() -> None:
+    """System, software and hardware: model, serial, firmware, uptime, counters, capabilities."""
+    d = STATE.driver()
+    info = d.info()
+    if d.supports(Capability.SCAN):
+        info.scanner = _scanner_info(d)
+    pairs = _overview_pairs(info)
     mode = STATE.out
 
     def text() -> str:
-        rows: list[Text | None] = []
-        key_w = 15
-        for i, (section, items) in enumerate(pairs):
-            if i:
-                rows.append(None)
-            rows.append(style.seg(section, "title"))
-            for k, v in items:
-                if v in (None, ""):
-                    continue
-                r = style.seg(f"  {k:<{key_w}}", "dim")
-                r.append(style.escape(v))
-                rows.append(r)
         return style.box(
-            f"{info.make_model} {style.glyphs(mode)['dot']} {info.name}", rows, mode, footer=f"driver {info.driver}"
+            f"{info.make_model} {style.glyphs(mode)['dot']} {info.name}",
+            _pairs_rows(pairs),
+            mode,
+            footer=f"driver {info.driver}",
         )
 
-    def plain() -> list[str]:
-        return [style.plain_record(section, k, v) for section, items in pairs for k, v in items if v not in (None, "")]
-
-    STATE.emit(to_dict(info), text, plain)
+    STATE.emit(to_dict(info), text, lambda: _pairs_plain(pairs))
 
 
 def _yn(v: bool | None) -> str | None:
@@ -523,6 +538,152 @@ def _scanner_info(d: Driver) -> dict[str, Any]:
 
 
 app.command("info", hidden=True, help="Alias for overview.")(overview)
+
+AUDIT_JOBS = 10  # the most recent jobs an audit lists
+FINDING_LEVEL = {Severity.ERROR: "err", Severity.WARNING: "warn", Severity.INFO: "info"}
+
+
+@app.command()
+def audit() -> None:
+    """Everything prt can read about the printer and what needs attention, without printing or using ink.
+
+    Identity, network (IP and MAC addresses), counters, status, recent jobs, scanner and capabilities, from IPP,
+    SNMP and eSCL. A printer that does not answer gets its last known status (exit 1, kind stale).
+    """
+    from prt import audit as au
+
+    target = STATE.cfg.resolve(STATE.printer)
+    timeout = STATE.timeout or STATE.cfg.timeout
+    d: Driver | None
+    try:
+        d = STATE.driver()
+    except Unreachable:
+        d = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        side = pool.submit(au.network_facts, d, target, timeout)  # SNMP and DNS, while IPP is asked
+        info: PrinterInfo | None = None
+        jobs: list[Job] = []
+        if d is not None:
+            try:
+                info = d.info()
+            except Unreachable:
+                info = None
+        if info is not None and d is not None:
+            live: Driver = d
+            _, st = _fetch_status(live)
+            if live.supports(Capability.SCAN):
+                info.scanner = _scanner_info(live)
+            if live.supports(Capability.JOBS):
+                try:
+                    jobs = sorted(live.jobs(include_completed=True), key=lambda j: j.id)[-AUDIT_JOBS:]
+                except PrinterError:
+                    jobs = []
+        else:
+            cached = cache.load(target.name)
+            if cached is None:
+                raise Unreachable(target)
+            STATE.note(
+                "warn",
+                f"{target.name} is not answering — showing last known status",
+                f"from {time.strftime('%Y-%m-%d %H:%M', time.localtime(cached.checked_at))}",
+            )
+            STATE._stale_exit = True  # type: ignore[attr-defined]  # not a State field: read back with getattr()
+            st = cached
+        addresses, facts = side.result()
+    if info is not None:
+        au.fill_from_snmp(info, facts)
+    reachable = info is not None and not st.stale
+    found = au.findings(st, reachable)
+    verdict = au.verdict(found)
+    network = {
+        "host": target.host,
+        "addresses": addresses,
+        "mac": facts.get("mac"),
+        "name": facts.get("sys_name"),
+        "location": facts.get("location"),
+        "contact": facts.get("contact"),
+    }
+    data = {
+        "printer": target.name,
+        "reachable": reachable,
+        "verdict": verdict,
+        "findings": [to_dict(f) for f in found],
+        "network": network,
+        "info": to_dict(info) if info is not None else None,
+        "snmp": facts,
+        "status": to_dict(st),
+        "jobs": [to_dict(j) for j in jobs],
+    }
+    net_rows: list[tuple[str, Any]] = [
+        ("addresses", ", ".join(addresses) or "not resolved"),
+        ("mac", network["mac"]),
+        ("snmp name", network["name"]),
+        ("location", network["location"]),
+        ("contact", network["contact"]),
+    ]
+    pairs = (
+        _overview_pairs(info, net_rows)
+        if info is not None
+        else [("network", [("host", target.host), *net_rows])]
+        + ([("snmp", [("description", facts["sys_descr"])])] if facts.get("sys_descr") else [])
+    )
+    mode = STATE.out
+
+    def text() -> str:
+        g = style.glyphs(mode)
+        inner = max(30, min(mode.width, 100)) - 4
+        rows: list[Text | None] = [style.seg("findings", "title")]
+        if found:
+            for f in found:
+                r = Text("  ")
+                r.append_text(style.status(FINDING_LEVEL[f.severity], f.message, mode))
+                rows.append(r)
+        else:
+            r = Text("  ")
+            r.append_text(style.status("ok", "nothing needs attention", mode))
+            rows.append(r)
+        rows += [None, style.seg("status", "title")]
+        head = Text("  ")
+        head.append_text(style.status(_state_level(st), st.state, mode))
+        if st.stale:
+            head.append(f"    last seen {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.checked_at))}", ROLES["dim"])
+        rows.append(head)
+        rows += [Text("  ") + row for row in _ink_rows(st, mode, inner - 2)]
+        for tray in st.trays:
+            r = style.seg(f"  {'tray ' + tray.source:<15}", "dim")
+            r.append(style.escape(" ".join(x for x in (tray.media, tray.media_type) if x) or "?"))
+            if tray.level is not None:
+                r.append(f"  {tray.level}%")
+            rows.append(r)
+        r = style.seg(f"  {'waste pad':<15}", "dim")
+        r.append(style.escape(st.waste or "not reported"))
+        rows.append(r)
+        rows += [None, *_pairs_rows(pairs)]
+        if jobs:
+            rows += [None, style.seg("recent jobs", "title")]
+            for j in jobs:
+                r = style.seg(f"  {j.id:>5}  ", "dim")
+                r.append(style.escape(f"{j.state:<10} {j.name}"))
+                rows.append(r)
+        foot = f"{verdict} {g['dot']} {len(found)} finding{'s' if len(found) != 1 else ''} {g['dot']} " + (
+            "cached" if st.stale else f"checked {_clock(st.checked_at)}"
+        )
+        title = f"{info.make_model} {g['dot']} {target.name}" if info is not None else target.name
+        return style.box(f"audit {g['dot']} {title}", rows, mode, footer=foot)
+
+    def plain() -> list[str]:
+        out = [style.plain_record("verdict", verdict)]
+        out += [style.plain_record("finding", f.severity.value, f.code, f.message) for f in found]
+        out += [ln for ln in status_plain(st) if not ln.startswith("alert\t")]  # the alerts are the findings
+        out += _pairs_plain(pairs)
+        out += [
+            style.plain_record("job", j.id, j.name, j.state, j.user or "", "" if j.pages is None else j.pages)
+            for j in jobs
+        ]
+        return out
+
+    STATE.emit(data, text, plain)
+    _finish_stale()
 
 
 def _slug(name: str) -> str:

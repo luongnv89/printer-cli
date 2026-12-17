@@ -33,6 +33,7 @@ EXPECTED_TERMINAL = {
     "ink",
     "status-watch",
     "overview",
+    "audit",
     "maintenance",
     "printing",
     "scanning",
