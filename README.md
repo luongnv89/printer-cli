@@ -185,7 +185,7 @@ The outputs below come from the built-in `demo` printer.
 …
 ```
 
-**Audit**: `prt audit` (trimmed; it goes on with system, software, hardware, scanner, capabilities and recent jobs)
+**Audit**: `prt audit` (trimmed; it goes on with system, software, hardware, network, scanner, capabilities and recent jobs)
 
 ```
 ╭─┐audit · EPSON XP-6000 Series · demo┌────────────────────────────────────────╮
@@ -206,13 +206,6 @@ The outputs below come from the built-in `demo` printer.
 │   tray photo     4×6 photographic                                            │
 │   tray disc      Disc disc                                                   │
 │   waste pad      almost-full                                                 │
-├──────────────────────────────────────────────────────────────────────────────┤
-│ network                                                                      │
-│   host           demo                                                        │
-│   addresses      192.0.2.10                                                  │
-│   mac            00:00:5e:00:53:01                                           │
-│   snmp name      EPSON000000                                                 │
-│   location       Office                                                      │
 …
 ```
 
