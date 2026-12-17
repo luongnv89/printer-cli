@@ -88,6 +88,8 @@ check status                0 '"worst"'         -- -p demo -f json status
 check ink                   0 ''                -- -p demo ink
 check overview              0 ''                -- -p demo overview
 check info                  0 ''                -- -p demo info
+check audit                 0 '"verdict"'       -- -p demo -f json audit
+PRT_AGENT=1 check audit-agent 0 'verdict'       -- -p demo audit
 check list                  0 ''                -- list --no-check
 check styles                0 'booth'           -- styles
 for s in story article gazette page card comic recipe postcard disc bingo wordsearch crossword; do

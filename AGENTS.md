@@ -19,6 +19,10 @@ Add `-p demo` to any command to use the built-in demo printer, which needs no ha
 - With `-f json`, a failing command writes one JSON object as the last line of stderr: `{"error": {"code": 3, "kind": "fetch_failed", "message": "…", "hint": "…"}}`. `code` is the exit code, `kind` is a stable name to branch on, and `hint` may be `null`. The README lists every kind under *Scripting*.
 - Exit codes: `0` ok, `1` runtime or printer error, `2` usage error, `3` bad input (file, link or story), `130` interrupted.
 
+### Check a printer without printing
+
+`prt audit -f json` reads everything prt can learn about the printer in one pass, prints nothing and needs no `--yes`: `verdict` (`ok`, `warn` or `err`), `findings` (each `severity`, `code`, `message`, worst first), `network` (`host`, `addresses`, `mac`, `name`, `location`, `contact`), `info` (as `prt overview -f json`), `snmp`, `status` and the last 10 `jobs`. A printer that does not answer is reported from its last known status with `reachable: false`, and the command exits `1` with kind `stale`.
+
 ### Find out what can be printed
 
 - `prt styles -f json` lists every booth, card, comic, strip, instant, colour-in, postcard, disc, article, recipe, bingo, puzzle (`sudoku`, `wordsearch`, `crossword`, `maze`) and gazette style: the command and `args` that pick it, its fields with `required` and `max_length`, how many photos it takes, `max_pages`, its input `schema`, the `paper` it prints on (A4, 4×6 from the photo tray, or a disc from the disc tray) and a `sample` image.

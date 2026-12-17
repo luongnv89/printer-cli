@@ -153,6 +153,12 @@ class FakeDriver(EpsonDriver):
     def send_raw(self, payload: bytes) -> None:
         self.raw_sent.append(payload)
 
+    def addresses(self) -> list[str]:
+        return list(self.fixture.get("network", {}).get("addresses", []))
+
+    def snmp_facts(self) -> dict[str, Any]:
+        return dict(self.fixture.get("snmp", {}))
+
     def scan(self, settings: ScanSettings, progress=None) -> bytes:
         for stage in ("starting", "scanning", "receiving", "done"):
             if progress:

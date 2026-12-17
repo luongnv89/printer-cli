@@ -90,6 +90,7 @@ prt list
 | `prt status [--watch N]` | State, alerts, ink, paper, waste pad. `--watch` prints one line per sample |
 | `prt ink` | Ink levels only |
 | `prt overview` | System, software and hardware: model, serial, firmware, uptime, page count, formats, media, scanner, capabilities |
+| `prt audit` | Everything prt can read about the printer in one report, and what needs attention: findings, status, identity, network (IP and MAC addresses), counters, recent jobs, scanner, capabilities. Prints nothing and uses no ink (see [Examples](#examples)) |
 | `prt discover` | mDNS scan for printers and scanners. Saves each new printer under a short name; printers already saved and the default are left as they are. Printers this computer's print system knows that did not answer (asleep) are listed as not answering, and saved when the Bonjour cache still has their address |
 | `prt list [--no-check]` | Saved printers and whether each one is online or offline (same as `prt printers list`) |
 | `prt printers list/add/remove/default` | Manage saved printers. `list` checks each printer's connection and shows it as online or offline; `--no-check` skips the check |
@@ -183,6 +184,32 @@ The outputs below come from the built-in `demo` printer.
 │   media          A4, 4×6, 5×7, 8×10, A5, A6, Letter, Legal, L (3.5×5), B5 …  │
 …
 ```
+
+**Audit**: `prt audit` (trimmed; it goes on with system, software, hardware, network, scanner, capabilities and recent jobs)
+
+```
+╭─┐audit · EPSON XP-6000 Series · demo┌────────────────────────────────────────╮
+│ findings                                                                     │
+│   ✗ Cyan 1% — replace cartridge                                              │
+│   ✗ Magenta 1% — replace cartridge                                           │
+│   ▲ waste ink pad almost full — service soon                                 │
+│   ▲ Yellow 12% — low                                                         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ status                                                                       │
+│   ● idle                                                                     │
+│   Photo Black  ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■····  92%                 │
+│   Cyan         ········································   1%  ✗ replace      │
+│   Magenta      ········································   1%  ✗ replace      │
+│   Yellow       ■■■■····································  12%  ▲ low          │
+│   Black        ■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■·····  89%                 │
+│   tray main      A4 stationery                                               │
+│   tray photo     4×6 photographic                                            │
+│   tray disc      Disc disc                                                   │
+│   waste pad      almost-full                                                 │
+…
+```
+
+`prt audit` reads everything prt can learn about a printer without printing anything, using ink or moving the printer, so it needs no `--yes`, even in agent mode. It asks the printer over IPP (identity, status, jobs), eSCL (scanner) and SNMP (its network name, location, contact, serial, page count, uptime and MAC address), and looks up the IP addresses its host name resolves to. SNMP fills in the serial, page count and uptime when IPP leaves them out; a printer that does not answer SNMP still gets a report. **Findings** lists what needs attention, worst first: not answering, stopped or refusing jobs, the printer's alerts (ink or toner low or empty, paper, jams, covers) and the waste ink pad (a full one is an error). The footer gives the verdict: `err` when any finding is an error, `warn` when any is a warning, else `ok`. With `-f json` the object has `printer`, `reachable`, `verdict`, `findings` (each `severity`, `code` and `message`), `network` (`host`, `addresses`, `mac`, `name`, `location`, `contact`), `info` (what `prt overview -f json` gives), `snmp`, `status` and the last 10 `jobs`. Piped, each finding is a `finding` record. A printer that does not answer is reported from its last known status, with the addresses its name still resolves to, and the command exits `1` (kind `stale`), like `prt status`.
 
 **Maintenance**
 
@@ -787,7 +814,7 @@ For agents reading the repository, [`AGENTS.md`](https://github.com/luongnv89/pr
 | Status, ink, info, jobs, identify | IPP (631) | Small IPP codec built in, no `ipptool` needed |
 | Printing | IPP Print-Job | JPEG/PWG/URF go direct; PNG etc. are converted to JPEG; **PDF and other files go through the local CUPS queue** for the same printer, matched by UUID (the XP-6000 doesn't accept PDF) |
 | Scanning | eSCL / AirScan (443) | Certificate checks are skipped for the scanner host only, because printers ship self-signed certificates |
-| Page counter | SNMP v1 | Printer-MIB lifetime count |
+| Page counter, serial, MAC address, network name (`prt audit`) | SNMP v1 | Printer-MIB and MIB-II, one object per request |
 | Nozzle check, cleaning | ESC/P2 remote mode on 9100 | Byte sequences from gutenprint's `escputil` (Epson only) |
 
 When the printer is asleep, `status` and the TUI show the **last known status** from `~/.cache/prt/`, marked as cached.

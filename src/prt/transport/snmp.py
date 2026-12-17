@@ -18,10 +18,29 @@ NO_SUCH = {0x80, 0x81, 0x82}
 SYS_DESCR = "1.3.6.1.2.1.1.1.0"
 SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
 PRT_LIFETIME_COUNT = "1.3.6.1.2.1.43.10.2.1.4.1.1"
+SYS_CONTACT = "1.3.6.1.2.1.1.4.0"
+SYS_NAME = "1.3.6.1.2.1.1.5.0"
+SYS_LOCATION = "1.3.6.1.2.1.1.6.0"
+PRT_SERIAL = "1.3.6.1.2.1.43.5.1.1.17.1"  # prtGeneralSerialNumber
+IF_PHYS_ADDRESS = "1.3.6.1.2.1.2.2.1.6.{}"  # ifPhysAddress.N: the MAC of interface N
+MAX_INTERFACES = 8
+
+# The text facts `facts` reads, by the key it returns them under.
+TEXT_FACTS = {
+    "sys_descr": SYS_DESCR,
+    "sys_name": SYS_NAME,
+    "location": SYS_LOCATION,
+    "contact": SYS_CONTACT,
+    "serial": PRT_SERIAL,
+}
 
 
 class SNMPError(Exception):
     pass
+
+
+class NoResponse(SNMPError):
+    """The host did not answer at all (as opposed to answering with an error)."""
 
 
 def _len(n: int) -> bytes:
@@ -107,6 +126,14 @@ def _value(tag: int, raw: bytes) -> Any:
 
 
 def decode_response(data: bytes) -> dict[str, Any]:
+    """The variables of a GetResponse; a malformed reply raises SNMPError like any other bad answer."""
+    try:
+        return _decode_response(data)
+    except (IndexError, ValueError, TypeError) as exc:
+        raise SNMPError(f"malformed SNMP reply ({type(exc).__name__})") from exc
+
+
+def _decode_response(data: bytes) -> dict[str, Any]:
     tag, msg, _ = _read(data, 0)
     if tag != SEQUENCE:
         raise SNMPError("not an SNMP message")
@@ -138,4 +165,64 @@ def get(
                 return decode_response(data)
             except socket.timeout:
                 continue
-    raise SNMPError(f"no SNMP response from {host}")
+    raise NoResponse(f"no SNMP response from {host}")
+
+
+def _text(value: Any) -> str | None:
+    """A printer's string as display text: printable characters only, None when nothing is left."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if not isinstance(value, str):
+        return None
+    text = "".join(ch for ch in value if ch.isprintable()).strip()[:200]
+    return text if text and text.lower() not in ("unknown", "none") else None
+
+
+def _mac(value: Any) -> str | None:
+    if isinstance(value, bytes) and len(value) == 6 and any(value):
+        return ":".join(f"{b:02x}" for b in value)
+    return None
+
+
+def facts(host: str, community: str = "public", timeout: float = 2.0) -> dict[str, Any]:
+    """What a printer tells over SNMP: its name, location, contact, serial, page count, uptime and MAC address.
+
+    Each value is asked for on its own: an SNMPv1 agent answers a GET that names one object it lacks with an
+    error for the whole request. A printer that does not answer the first question (sysDescr) is asked
+    nothing more, and the result is empty. Values the printer does not have are left out.
+    """
+    try:
+        first = get(host, [SYS_DESCR], community, timeout=timeout, retries=1)
+    except (SNMPError, OSError):
+        return {}
+    out: dict[str, Any] = {}
+    silent = False  # the printer stopped answering: ask nothing more
+
+    def one(oid: str) -> Any:
+        nonlocal silent
+        if silent:
+            return None
+        try:
+            return get(host, [oid], community, timeout=timeout, retries=1).get(oid)
+        except (NoResponse, OSError):
+            silent = True
+        except SNMPError:
+            pass  # no such object on this printer
+        return None
+
+    for key, oid in TEXT_FACTS.items():
+        value = _text(first.get(oid) if oid == SYS_DESCR else one(oid))
+        if value is not None:
+            out[key] = value
+    pages = one(PRT_LIFETIME_COUNT)
+    if isinstance(pages, int) and pages >= 0:
+        out["page_count"] = pages
+    ticks = one(SYS_UPTIME)
+    if isinstance(ticks, int) and ticks >= 0:
+        out["uptime_seconds"] = ticks // 100
+    for n in range(1, MAX_INTERFACES + 1):
+        mac = _mac(one(IF_PHYS_ADDRESS.format(n)))
+        if mac:
+            out["mac"] = mac
+            break
+    return out

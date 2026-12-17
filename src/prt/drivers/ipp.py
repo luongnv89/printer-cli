@@ -14,7 +14,19 @@ import httpx
 
 from prt import media
 from prt.drivers.base import Driver, PrinterError, Unreachable
-from prt.models import Alert, Capability, Ink, Job, PrinterInfo, PrintOptions, ScanSettings, Severity, Status, Tray
+from prt.models import (
+    Alert,
+    Capability,
+    Ink,
+    Job,
+    PrinterInfo,
+    PrintOptions,
+    ScanSettings,
+    Severity,
+    Status,
+    Tray,
+    unique_alerts,
+)
 from prt.transport import ipp
 from prt.transport.ipp import Attr, IPPClient, IPPError, as_list
 
@@ -82,6 +94,48 @@ def _int(v: Any) -> int | None:
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+def firmware_versions(a: dict[str, Any]) -> dict[str, str]:
+    """Each firmware component the printer names (printer-firmware-name) with its version string."""
+    versions = [str(v) for v in as_list(a.get("printer-firmware-string-version"))]
+    names = [str(n) for n in as_list(a.get("printer-firmware-name"))]
+    out: dict[str, str] = {}
+    for i, version in enumerate(versions):
+        name = names[i] if i < len(names) and names[i] else f"component {i + 1}"
+        key, n = name, 2
+        while key in out:  # two components with the same name keep a version each
+            key, n = f"{name} {n}", n + 1
+        out[key] = version
+    return out
+
+
+def firmware_version(a: dict[str, Any]) -> str | None:
+    """The printer's firmware version as one string.
+
+    A printer may list several components (a Pantum sends IPP 2.0, URF 1.5 and FirmwareVersion 2.A.0.7):
+    the one named like firmware is the version, else they are all given, comma-separated.
+    """
+    versions = firmware_versions(a)
+    if not versions:
+        return None
+    if len(versions) == 1:
+        return next(iter(versions.values()))
+    named = [v for n, v in versions.items() if "firmware" in n.lower()]
+    return named[0] if len(named) == 1 else ", ".join(versions.values())
+
+
+def model_name(device_id_model: str | None, make_model: str, vendor: str) -> str | None:
+    """The model from the device ID (MDL), or from the make and model when MDL is missing or a placeholder.
+
+    Some printers fill MDL with junk such as `-Printer`; a real model name starts with a letter or digit.
+    """
+    if device_id_model and device_id_model[0].isalnum():
+        return device_id_model
+    rest = make_model
+    if vendor and rest.lower().startswith(vendor.lower()):
+        rest = rest[len(vendor) :]
+    return rest.strip(" -") or None
 
 
 class IPPDriver(Driver):
@@ -203,7 +257,8 @@ class IPPDriver(Driver):
         return trays
 
     def parse_status(self, a: dict[str, Any]) -> Status:
-        reasons = [str(r) for r in as_list(a.get("printer-state-reasons"))]
+        # A printer can send the same reason twice; one alert each.
+        reasons = list(dict.fromkeys(str(r) for r in as_list(a.get("printer-state-reasons"))))
         alerts = [al for al in (parse_reason(r) for r in reasons) if al]
         inks = self.parse_inks(a)
         # Name the specific cartridges behind a generic "supply low" reason.
@@ -226,6 +281,7 @@ class IPPDriver(Driver):
                 )
         if any(ink.state in ("low", "replace") for ink in inks):
             alerts = [al for al in alerts if not al.code.startswith("marker-supply-low")]
+        alerts = unique_alerts(alerts)
         alerts.sort(key=lambda al: [Severity.ERROR, Severity.WARNING, Severity.INFO].index(al.severity))
         waste = None
         if any(r.startswith("marker-waste-full") for r in reasons):
@@ -249,15 +305,17 @@ class IPPDriver(Driver):
         dev = self._device_id(a)
         make_model = str(a.get("printer-make-and-model") or a.get("printer-info") or self.target.name)
         sides = as_list(a.get("sides-supported"))
+        vendor = dev.get("MFG") or (make_model.split()[0] if make_model else "")
+        firmware = firmware_versions(a)
         return PrinterInfo(
             name=self.target.name,
             make_model=make_model,
-            vendor=(dev.get("MFG") or make_model.split()[0]).title() if make_model else "Unknown",
+            vendor=vendor.title() if vendor else "Unknown",
             host=self.target.host,
             driver=self.name,
-            model=dev.get("MDL"),
+            model=model_name(dev.get("MDL"), make_model, vendor),
             serial=self._serial(a),
-            firmware=a.get("printer-firmware-string-version"),
+            firmware=firmware_version(a),
             uuid=str(a.get("printer-uuid") or "").removeprefix("urn:uuid:") or None,
             uptime_seconds=_int(a.get("printer-up-time")),
             color=a.get("color-supported"),
@@ -275,6 +333,7 @@ class IPPDriver(Driver):
             extra={
                 "kind": [str(k) for k in as_list(a.get("printer-kind"))],
                 "command_sets": dev.get("CMD", "").split(",") if dev.get("CMD") else [],
+                **({"firmware_components": firmware} if len(firmware) > 1 else {}),
             },
         )
 
